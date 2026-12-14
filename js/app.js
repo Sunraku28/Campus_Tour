@@ -655,6 +655,83 @@ window.openTeamModal = function () {
 // ==========================================
 // AI ASSISTANT LOGIC
 // ==========================================
+let lockedVoice = null;
+let hasSpoken = false;
+
+// Ordered preference list across Edge, Chrome, macOS, and Android
+const VOICE_PRIORITY = [
+    "Microsoft Neerja Online (Natural) - English (India)",
+    "Microsoft Neerja - English (India)",
+    "Google US English",
+    "Google UK English Female",
+    "Rishi",
+    "Samantha",
+];
+
+function selectBestVoice() {
+    const voices = window.speechSynthesis.getVoices();
+    if (!voices.length) return null;
+
+    for (const name of VOICE_PRIORITY) {
+        const match = voices.find((v) => v.name === name);
+        if (match) return match;
+    }
+
+    return (
+        voices.find((v) => v.lang === "en-IN" && v.localService) ||
+        voices.find((v) => v.lang === "en-IN") ||
+        voices.find((v) => v.lang.startsWith("en") && v.localService) ||
+        voices.find((v) => v.lang.startsWith("en")) ||
+        voices[0]
+    );
+}
+
+// Warm up browser voice list on page load, then freeze once the first reply speaks
+if ("speechSynthesis" in window) {
+    window.speechSynthesis.getVoices();
+    window.speechSynthesis.onvoiceschanged = () => {
+        if (!hasSpoken) {
+            lockedVoice = selectBestVoice();
+        }
+    };
+}
+
+function speakText(text, onEnd) {
+    if (!("speechSynthesis" in window) || !text) {
+        if (onEnd) onEnd();
+        return;
+    }
+
+    // Clear any queued speech to prevent overlapping voices
+    window.speechSynthesis.cancel();
+
+    if (!lockedVoice) {
+        lockedVoice = selectBestVoice();
+    }
+    hasSpoken = true;
+
+    const utterance = new SpeechSynthesisUtterance(text);
+
+    if (lockedVoice) {
+        utterance.voice = lockedVoice;
+        // Matching lang to the voice stops the browser from switching accents mid-session
+        utterance.lang = lockedVoice.lang;
+    } else {
+        utterance.lang = "en-IN";
+    }
+
+    utterance.rate = 1.0;
+    utterance.pitch = 1.0;
+
+    if (onEnd) {
+        utterance.onend = onEnd;
+        utterance.onerror = onEnd;
+    }
+
+    console.log("Speaking with:", lockedVoice?.name || "browser-default", lockedVoice?.lang);
+    window.speechSynthesis.speak(utterance);
+}
+
 document.addEventListener("DOMContentLoaded", () => {
     const aiBtn = document.getElementById('ai-assist-btn');
     if (!aiBtn) return;
@@ -768,36 +845,15 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
             }
 
-            window.speechSynthesis.cancel();
-            const utterance = new SpeechSynthesisUtterance(data.answer);
-            utterance.rate = 1.0;
-
-            // --- VOICE SELECTION LOGIC ---
-            const availableVoices = window.speechSynthesis.getVoices();
-
-            const preferredVoice = availableVoices.find(voice =>
-                voice.name.includes('Google UK English Female') || // Google Chrome specific
-                voice.name.includes('Microsoft Neerja') ||         // Windows Indian Female
-                voice.name.includes('Samantha') ||                 // macOS standard female
-                voice.lang === 'en-IN'                             // Fallback to any Indian English voice
-            );
-
-            if (preferredVoice) {
-                utterance.voice = preferredVoice;
-            }
-            // -----------------------------
-
-            utterance.onend = () => {
+            // Final check before speaking
+            if (aiState === 'idle') return;
+            speakText(data.answer, () => {
                 // Only reset if we're still in processing (user didn't stop manually)
                 if (aiState === 'processing') {
                     aiState = 'idle';
                     aiBtn.classList.remove('thinking');
                 }
-            };
-
-            // Final check before speaking
-            if (aiState === 'idle') return;
-            window.speechSynthesis.speak(utterance);
+            });
 
         } catch (error) {
             // If aborted by user, just stay silent
